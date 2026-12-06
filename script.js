@@ -2115,11 +2115,11 @@ function comboProduit(box) {
     list.hidden = false;
   };
   const choisir = i => {
-    if (i === "new") { cat.hidden = false; cat.focus(); inp.dataset.nouveau = "1"; }
-    else { inp.value = res[i].nom; cat.hidden = true; delete inp.dataset.nouveau; box.querySelector(".ca-prix").focus(); }
+    if (i === "new") { cat.disabled = false; if (!cat.value) cat.focus(); inp.dataset.nouveau = "1"; }
+    else { inp.value = res[i].nom; cat.value = res[i].catId != null ? String(res[i].catId) : ""; cat.disabled = true; delete inp.dataset.nouveau; box.querySelector(".ca-prix").focus(); }
     list.hidden = true;
   };
-  inp.onfocus = montrer; inp.oninput = () => { cat.hidden = true; delete inp.dataset.nouveau; montrer(); };
+  inp.onfocus = montrer; inp.oninput = () => { if (cat.disabled) { cat.disabled = false; cat.value = ""; } delete inp.dataset.nouveau; montrer(); };
   inp.onkeydown = e => {
     const opts = [...list.querySelectorAll(".combo-opt")];
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (!opts.length) return; idx = (idx + (e.key === "ArrowDown" ? 1 : -1) + opts.length) % opts.length; opts.forEach((o, j) => o.classList.toggle("on", j === idx)); }
@@ -2194,6 +2194,7 @@ $("audNvCat").onchange = async () => {
   if (error) { sel.value = ""; return errAud(error); }
   if (!AUD.cats.some(c => c.id === data)) AUD.cats.push({ id: data, nom, ordre: 900 });
   majFiltresAud(); sel.value = String(data);
+  flash($("audMsg"), `Catégorie « ${nom} » créée.`, true);
 };
 $("audAjoutGo").onclick = async () => {
   const ville = $("audVille").value, box = $("audAjout"), inp = box.querySelector(".ca-nom"), nom = inp.value.trim();
@@ -2203,13 +2204,12 @@ $("audAjoutGo").onclick = async () => {
   if (p != null && !(p >= 0)) return flash($("audMsg"), "Prix invalide.", false);
   const existe = AUD.toutes.find(d => d.cle === cleDenree(nom));
   if (existe && AUD.lignes.get(ville)?.has(existe.cle) && existe.actif) return flash($("audMsg"), `« ${existe.nom} » est déjà dans la liste de ${ville}.`, false);
-  if (!existe && !inp.dataset.nouveau) { inp.focus(); return flash($("audMsg"), `« ${nom} » n'existe pas : choisis « ＋ Ajouter comme nouvel article » dans la liste.`, false); }
-  if (!existe && (!cat || cat === NOUVELLE)) return flash($("audMsg"), "Choisis la catégorie du nouvel article.", false);
+  if (!existe && (!cat || cat === NOUVELLE)) return flash($("audMsg"), "Choisis la catégorie du nouvel article (ou crée-la avec « ＋ Nouvelle catégorie… »).", false);
   $("audAjoutGo").disabled = true;
   const { error } = await sb.rpc("audit_fixer", { ville_: ville, nom_: existe ? existe.nom : nom, prix_: p, categorie: existe ? null : Number(cat) });
   $("audAjoutGo").disabled = false;
   if (error) return errAud(error);
-  inp.value = ""; delete inp.dataset.nouveau; box.querySelector(".ca-prix").value = ""; $("audNvCat").value = ""; $("audNvCat").hidden = true;
+  inp.value = ""; delete inp.dataset.nouveau; box.querySelector(".ca-prix").value = ""; $("audNvCat").value = ""; $("audNvCat").disabled = false;
   if (!existe || !existe.actif) { await chargerAudit(); majFiltresAud(); $("audVille").value = ville; }
   else {
     if (!AUD.lignes.has(ville)) AUD.lignes.set(ville, new Map());
