@@ -2039,19 +2039,17 @@ const VIEUX_MS = 30 * 24 * 3600 * 1000;                           // un prix de 
 const vieux = x => x && Date.now() - Date.parse(x.le) > VIEUX_MS;
 
 async function chargerAudit() {
-  const [v, d, p, c, cm, cp] = await Promise.all([sb.rpc("audit_villes"), sb.rpc("audit_denrees"), sb.rpc("audit_prix"), sb.rpc("audit_categories"),
-    sb.rpc("audit_commerces"), sb.rpc("audit_commerce_prix")]);
-  const err = [v, d, p, cm, cp].find(r => r.error);
-  if (err) { flash($("audMsg"), "Audit indisponible : " + err.error.message + (/audit_/.test(err.error.message) ? " (as-tu lancé 39, 41 et 44 ?)" : ""), false); return false; }
+  const [v, d, p, c, r] = await Promise.all([sb.rpc("audit_villes"), sb.rpc("audit_denrees"), sb.rpc("audit_prix"), sb.rpc("audit_categories"), sb.rpc("audit_releve")]);
+  const err = [v, d, p, r].find(x => x.error);
+  if (err) { flash($("audMsg"), "Audit indisponible : " + err.error.message + (/audit_/.test(err.error.message) ? " (as-tu lancé 49_audit_chatelleries.sql ?)" : ""), false); return false; }
   const prix = new Map();
-  (p.data || []).forEach(r => { if (!prix.has(r.denree)) prix.set(r.denree, new Map()); prix.get(r.denree).set(r.ville, { prix: Number(r.prix), par: r.maj_par, le: r.maj_le }); });
+  (p.data || []).forEach(x => { if (!prix.has(x.denree)) prix.set(x.denree, new Map()); prix.get(x.denree).set(x.ville, { prix: Number(x.prix), par: x.maj_par, le: x.maj_le }); });
+  const lignes = new Map();                                  // ville -> Map(cle -> { prix | null, par, le })
+  (r.data || []).forEach(x => { if (!lignes.has(x.ville)) lignes.set(x.ville, new Map()); lignes.get(x.ville).set(x.denree, { prix: x.prix == null ? null : Number(x.prix), par: x.maj_par, le: x.maj_le }); });
   const toutes = (d.data || []).map(x => ({ cle: x.denree, nom: x.nom, cat: x.categorie || "Autres", catId: x.categorie_id, catOrdre: x.cat_ordre ?? 999, actif: x.actif !== false }));
-  const cprix = new Map();
-  (cp.data || []).forEach(r => { if (!cprix.has(r.commerce_id)) cprix.set(r.commerce_id, new Map()); cprix.get(r.commerce_id).set(r.denree, { prix: Number(r.prix), par: r.maj_par, le: r.maj_le }); });
-  AUD = { villes: v.data || [], toutes, denrees: toutes.filter(x => x.actif), prix, commerces: cm.data || [], cprix, marge: AUD?.marge ?? 20,
-          cats: c.error ? [] : c.data,                       // [{id, nom, ordre}] (41_denrees.sql)
+  AUD = { villes: v.data || [], toutes, denrees: toutes.filter(x => x.actif), prix, lignes, marge: AUD?.marge ?? 20,
+          cats: c.error ? [] : c.data,                       // [{id, nom, ordre}]
           gere: !c.error };
-  if (c.error && estAdmin()) flash($("gereMsg"), "Gestion des denrées indisponible : lance 41_denrees.sql.", false);
   return true;
 }
 const prixDe = (k, v) => AUD?.prix.get(k)?.get(v) || null;
@@ -2065,7 +2063,7 @@ function stats(k) {
 
 async function ouvrirAudit() {
   if (!await chargerAudit()) return;
-  majFiltresCom();
+  majFiltresAud();
   $("audNatCard").hidden = !estAdmin();
   $("audGenCard").hidden = !estAdmin();
   $("audGereCard").hidden = !estAdmin() || !AUD.gere;
@@ -2074,63 +2072,46 @@ async function ouvrirAudit() {
     if (!COMPAGNIES.length) await chargerCompagnies();
     const mg = await sb.rpc("audit_marge"); AUD.marge = mg.error ? 20 : Number(mg.data ?? 20); $("genMarge").value = AUD.marge;
     const gv = $("genVille"), gg = gv.value;
-    gv.innerHTML = AUD.villes.map(v => `<option>${esc(v.ville)}</option>`).join(""); if (gg) gv.value = gg;
+    gv.innerHTML = '<option value="">— Choisir une châtellerie —</option>' + AUD.villes.map(v => `<option>${esc(v.ville)}</option>`).join("");
+    gv.value = AUD.villes.some(v => v.ville === gg) ? gg : "";
   }
   renderReleve(); renderNational();
 }
 
-// 1. Commerces de ma zone : région → localisation → commerce → produits et prix
-const prixCom = (cid, k) => AUD?.cprix.get(cid)?.get(k) || null;
-const comsVille = v => (AUD?.commerces || []).filter(c => c.ville === v);
-const mesVilles = () => (AUD?.villes || []).filter(v => estAdmin() || v.a_moi).map(v => v.ville);
-const locsVille = v => [...new Set(comsVille(v).map(c => c.localisation).filter(Boolean))].sort((a, b) => a.localeCompare(b, "fr"));
-function recalcVille(k, ville) {
-  const l = comsVille(ville).map(c => prixCom(c.id, k)).filter(Boolean);
+// 1. Relevé par châtellerie : ses articles et leurs prix (vide = à relever)
+const ligneAud = (v, k) => AUD?.lignes.get(v)?.get(k) || null;
+function majPrixLocal(ville, k, x) {                       // garde la vue globale à jour sans recharger
   if (!AUD.prix.has(k)) AUD.prix.set(k, new Map());
-  if (!l.length) { AUD.prix.get(k).delete(ville); return; }
-  const der = l.reduce((a, b) => (Date.parse(a.le) > Date.parse(b.le) ? a : b));
-  AUD.prix.get(k).set(ville, { prix: l.reduce((s, x) => s + x.prix, 0) / l.length, par: der.par, le: der.le });
+  if (x && x.prix != null) AUD.prix.get(k).set(ville, x); else AUD.prix.get(k).delete(ville);
 }
 function pastilleEcart(prix, k) {
   const s = stats(k), e = s.n > 1 && s.moy ? (prix - s.moy) / s.moy : null;
   return e == null ? "" : e <= -0.15 ? '<span class="past bas" title="Nettement moins cher que la moyenne">▼</span> ' : e >= 0.15 ? '<span class="past haut" title="Nettement plus cher que la moyenne">▲</span> ' : "";
 }
 const NOUVELLE = "__nouvelle__";
-function remplirLocs(sel, ville, garde, avecTous) {
-  const l = locsVille(ville);
-  sel.innerHTML = (avecTous ? '<option value="">Toutes les localisations</option>' : '<option value="">— Région entière / non précisée —</option>')
-    + l.map(x => `<option>${esc(x)}</option>`).join("") + (avecTous ? "" : `<option value="${NOUVELLE}">＋ Ajouter une localisation…</option>`);
-  sel.value = l.includes(garde) ? garde : "";
-}
-function majFiltresCom() {
-  const villes = mesVilles();
-  for (const id of ["audVille", "ncRegion"]) { const s = $(id), g = s.value; s.innerHTML = villes.map(v => `<option>${esc(v)}</option>`).join("") || '<option value="">— aucune région —</option>'; if (villes.includes(g)) s.value = g; }
-  const ville = $("audVille").value;
-  remplirLocs($("audLoc"), ville, $("audLoc").value, true);
-  remplirLocs($("ncLoc"), $("ncRegion").value, $("ncLoc").value, false);
-  const loc = $("audLoc").value, sc = $("audCom"), gc = sc.value;
-  const cs = comsVille(ville).filter(c => !loc || c.localisation === loc);
-  sc.innerHTML = '<option value="">Tous les commerces</option>' + cs.map(c => `<option value="${c.id}">${esc(c.nom)}${!loc && c.localisation ? " — " + esc(c.localisation) : ""}</option>`).join("");
-  sc.value = cs.some(c => String(c.id) === gc) ? gc : "";
-  const st = $("audType"), gt = st.value, types = [...new Set(AUD.commerces.map(c => c.type).filter(Boolean))].sort((a, b) => a.localeCompare(b, "fr"));
-  st.innerHTML = '<option value="">Tous les concepts</option>' + types.map(t => `<option>${esc(t)}</option>`).join(""); st.value = types.includes(gt) ? gt : "";
-  $("audTypes").innerHTML = types.map(t => `<option value="${esc(t)}">`).join("");
+function majFiltresAud() {
+  const s = $("audVille"), g = s.value;
+  s.innerHTML = '<option value="">— Choisir une châtellerie —</option>' + AUD.villes.map(v => `<option>${esc(v.ville)}</option>`).join("");
+  s.value = AUD.villes.some(v => v.ville === g) ? g : "";
   const sk = $("audCat"), gk = sk.value;
-  sk.innerHTML = '<option value="">Toutes les catégories</option>' + AUD.cats.map(c => `<option value="${c.id}">${esc(c.nom)}</option>`).join(""); sk.value = gk;
-  $("audDenList").innerHTML = AUD.denrees.map(d => `<option value="${esc(d.nom)}">`).join("");
+  sk.innerHTML = '<option value="">Toutes les catégories</option>' + AUD.cats.map(c => `<option value="${c.id}">${esc(c.nom)}</option>`).join("");
+  sk.value = AUD.cats.some(c => String(c.id) === gk) ? gk : "";
+  const sn = $("audNvCat"), gn = sn.value;
+  sn.innerHTML = '<option value="">— Catégorie —</option>' + AUD.cats.map(c => `<option value="${c.id}">${esc(c.nom)}</option>`).join("") + `<option value="${NOUVELLE}">＋ Nouvelle catégorie…</option>`;
+  sn.value = AUD.cats.some(c => String(c.id) === gn) ? gn : "";
 }
-// liste déroulante de recherche d'un produit, avec « ＋ Ajouter un produit »
+// liste déroulante de recherche d'un article (hors ceux déjà dans la châtellerie), avec « ＋ Ajouter »
 function comboProduit(box) {
   const inp = box.querySelector(".ca-nom"), list = box.querySelector(".ca-list"), cat = box.querySelector(".ca-cat");
   let res = [], idx = -1;
   const montrer = () => {
-    const q = sansAccent(inp.value.trim()), mots = q.split(/\s+/).filter(Boolean);
-    res = AUD.denrees.filter(d => mots.every(m => sansAccent(d.nom + " " + d.cat).includes(m))).slice(0, 40);
-    const exact = res.some(d => sansAccent(d.nom) === q);
+    const q = sansAccent(inp.value.trim()), mots = q.split(/\s+/).filter(Boolean), deja = AUD.lignes.get($("audVille").value) || new Map();
+    res = AUD.denrees.filter(d => !deja.has(d.cle) && mots.every(m => sansAccent(d.nom + " " + d.cat).includes(m))).slice(0, 40);
+    const exact = AUD.denrees.some(d => sansAccent(d.nom) === q);
     idx = res.length ? 0 : -1;
     list.innerHTML = res.map((d, i) => `<div class="combo-opt${i === idx ? " on" : ""}" data-i="${i}"><span>${esc(d.nom)}</span><span class="hint">${esc(d.cat)}</span></div>`).join("")
-      + (q && !exact ? `<div class="combo-opt combo-nouveau" data-i="new">＋ Ajouter « ${esc(inp.value.trim())} » comme nouveau produit</div>` : "")
-      + (!res.length && !q ? '<div class="combo-vide">Tape le nom du produit…</div>' : "");
+      + (q && !exact ? `<div class="combo-opt combo-nouveau" data-i="new">＋ Ajouter « ${esc(inp.value.trim())} » comme nouvel article</div>` : "")
+      + (!res.length && !q ? '<div class="combo-vide">Tape le nom de l\'article…</div>' : "");
     list.hidden = false;
   };
   const choisir = i => {
@@ -2149,139 +2130,94 @@ function comboProduit(box) {
   list.onmousedown = e => e.preventDefault();
   list.onclick = e => { const o = e.target.closest(".combo-opt"); if (o) choisir(o.dataset.i === "new" ? "new" : +o.dataset.i); };
 }
+comboProduit($("audAjout"));
+const errAud = e => flash($("audMsg"), "Non enregistré : " + e.message + (/audit_/.test(e.message) ? " (as-tu lancé 49_audit_chatelleries.sql ?)" : ""), false);
+
 function renderReleve() {
   if (!AUD) return;
-  const ville = $("audVille").value, loc = $("audLoc").value, fc = $("audCom").value, ft = $("audType").value, fk = $("audCat").value;
-  const q = sansAccent($("audCherche").value.trim()), vx = $("audAFaire").checked;
-  const N = AUD.denrees.length, faits = AUD.denrees.filter(d => prixDe(d.cle, ville)).length;
-  $("audProg").textContent = ville ? `— ${ville} : ${comsVille(ville).length} commerce(s), ${faits} / ${N} produits relevés` : "";
-  const coms = comsVille(ville).filter(c => (!loc || c.localisation === loc) && (!fc || String(c.id) === fc) && (!ft || c.type === ft));
-  const optsCat = '<option value="">Catégorie du nouveau produit…</option>' + AUD.cats.map(c => `<option value="${c.id}">${esc(c.nom)}</option>`).join("") + `<option value="${NOUVELLE}">＋ Nouvelle catégorie…</option>`;
-  $("audReleve").innerHTML = coms.length ? coms.map(c => {
-    const arts = [...(AUD.cprix.get(c.id) || new Map())].map(([k, x]) => ({ d: AUD.toutes.find(t => t.cle === k) || { cle: k, nom: k, cat: "Autres", catOrdre: 999 }, x }))
-      .filter(a => (!fk || String(a.d.catId) === fk) && (!q || sansAccent(a.d.nom).includes(q)) && (!vx || vieux(a.x)))
-      .sort((a, b) => a.d.catOrdre - b.d.catOrdre || a.d.cat.localeCompare(b.d.cat, "fr") || a.d.nom.localeCompare(b.d.nom, "fr"));
-    let cur = null, lignes = "";
-    arts.forEach(({ d, x }) => {
-      if (d.cat !== cur) { lignes += `<div class="com-cat">${esc(d.cat)}</div>`; cur = d.cat; }
-      const s = stats(d.cle);
-      lignes += `<div class="cl${vieux(x) ? " vieux" : ""}">
-        <input class="cl-nom" value="${esc(d.nom)}" list="audDenList" data-cid="${c.id}" data-ancien="${esc(d.nom)}" title="Changer le produit de cette ligne">
-        <input class="cl-prix" type="number" min="0" step="0.5" value="${x.prix}" data-cid="${c.id}" data-pd="${esc(d.nom)}" title="Prix d'une unité"><span class="hint">septims</span>
-        <span class="rl-moy">${pastilleEcart(x.prix, d.cle)}moy. ${fmtPrix(s.moy)}</span>
-        <span class="hint rl-date">${vieux(x) ? '<span class="aud-vieux">à revérifier</span> · ' : ""}${new Date(x.le).toLocaleDateString("fr-FR")}</span>
-        <button type="button" class="btn small" data-cx="${c.id}" data-pd="${esc(d.nom)}">Supprimer</button></div>`;
-    });
-    const nb = AUD.cprix.get(c.id)?.size || 0;
-    return `<div class="com" data-cid="${c.id}">
-      <div class="com-tete"><b>${esc(c.nom)}</b><span class="hint">${[c.localisation, c.type].filter(Boolean).map(esc).join(" · ")}${c.localisation || c.type ? " · " : ""}${nb} produit(s)</span>
-        <span class="com-act"><button type="button" class="btn small" data-com-edit="${c.id}">Modifier</button><button type="button" class="btn small" data-com-sup="${c.id}">Supprimer</button></span></div>
-      ${lignes || `<p class="empty">${nb ? "Aucun produit pour ces filtres." : "Aucun produit pour l'instant : ajoute le premier ci-dessous."}</p>`}
-      <div class="com-add"><div class="combo"><input class="ca-nom" placeholder="Rechercher un produit… (ex. Alcool)" autocomplete="off"><div class="combo-list ca-list" hidden></div></div>
-        <select class="ca-cat" hidden>${optsCat}</select>
-        <input type="number" min="0" step="0.5" placeholder="Prix" class="ca-prix"><button type="button" class="btn small primary ca-go">Ajouter le produit</button></div>
-    </div>`; }).join("")
-    : `<p class="empty">${comsVille(ville).length ? "Aucun commerce pour ces filtres." : `Aucun commerce dans la région ${esc(ville || "?")} : ajoute-le avec le formulaire au-dessus.`}</p>`;
+  const ville = $("audVille").value;
+  $("audAjout").hidden = !ville;
+  if (!ville) {
+    $("audProg").textContent = "";
+    $("audReleve").innerHTML = `<p class="empty">${AUD.villes.length ? "Choisis une châtellerie pour voir et relever ses prix." : "Aucune châtellerie rattachée à ton compte."}</p>`;
+    return;
+  }
+  const m = AUD.lignes.get(ville) || new Map();
+  const tous = [...m].map(([k, x]) => ({ d: AUD.toutes.find(t => t.cle === k) || { cle: k, nom: k, cat: "Autres", catOrdre: 999 }, x }));
+  const faits = tous.filter(a => a.x.prix != null).length;
+  $("audProg").textContent = `— ${ville} : ${faits} / ${tous.length} prix relevés`;
+  const fk = $("audCat").value, q = sansAccent($("audCherche").value.trim()), vx = $("audAFaire").checked;
+  const arts = tous.filter(a => (!fk || String(a.d.catId) === fk) && (!q || sansAccent(a.d.nom).includes(q)) && (!vx || a.x.prix == null || vieux(a.x)))
+    .sort((a, b) => a.d.catOrdre - b.d.catOrdre || a.d.cat.localeCompare(b.d.cat, "fr") || a.d.nom.localeCompare(b.d.nom, "fr"));
+  let cur = null, html = "";
+  arts.forEach(({ d, x }) => {
+    if (d.cat !== cur) { html += `<div class="com-cat">${esc(d.cat)}</div>`; cur = d.cat; }
+    const afaire = x.prix == null, s = estAdmin() ? stats(d.cle) : null;
+    html += `<div class="cl${afaire ? " afaire" : vieux(x) ? " vieux" : ""}" data-k="${esc(d.cle)}">
+      <span class="cl-lib">${esc(d.nom)}</span>
+      <input class="cl-prix" type="number" min="0" step="0.5" value="${afaire ? "" : x.prix}" placeholder="à relever" title="Prix d'une unité"><span class="hint">septims</span>
+      <span class="rl-moy">${s ? `${afaire ? "" : pastilleEcart(x.prix, d.cle)}moy. ${fmtPrix(s.moy)}` : ""}</span>
+      <span class="hint rl-date">${afaire ? '<span class="aud-afaire">à relever</span>' : `${vieux(x) ? '<span class="aud-vieux">à revérifier</span> · ' : ""}${x.le ? new Date(x.le).toLocaleDateString("fr-FR") : ""}${x.par ? " · " + esc(x.par) : ""}`}</span>
+      <button type="button" class="btn small" data-ret-aud>Enlever</button></div>`;
+  });
+  $("audReleve").innerHTML = html || `<p class="empty">${tous.length ? "Aucun article pour ces filtres." : "Aucun article : ajoute le premier ci-dessous."}</p>`;
 
-  const apres = (k, msg) => { recalcVille(k, ville); renderReleve(); renderNational(); if (msg) flash($("audMsg"), msg, true); };
-  const err = e => flash($("audMsg"), "Non enregistré : " + e.message + (/function|n'existe/.test(e.message) ? " (as-tu lancé 44 et 45 ?)" : ""), false);
-  $("audReleve").querySelectorAll(".com").forEach(comboProduit);
   $("audReleve").querySelectorAll(".cl-prix").forEach(inp => inp.onchange = async () => {
-    const cid = Number(inp.dataset.cid), p = Number(inp.value.replace(",", "."));
-    if (inp.value === "" || !(p >= 0)) return flash($("audMsg"), "Prix invalide (pour enlever le produit, clique sur Supprimer).", false);
+    const ligne = inp.closest(".cl"), k = ligne.dataset.k, d = AUD.toutes.find(t => t.cle === k), brut = inp.value.trim();
+    const p = brut === "" ? null : Number(brut.replace(",", "."));
+    if (p != null && !(p >= 0)) return flash($("audMsg"), "Prix invalide.", false);
     inp.classList.add("envoi");
-    const { error } = await sb.rpc("fixer_prix_commerce", { commerce: cid, nom_: inp.dataset.pd, prix_: p, categorie: null });
+    const { error } = await sb.rpc("audit_fixer", { ville_: ville, nom_: d?.nom || k, prix_: p, categorie: null });
     inp.classList.remove("envoi");
-    if (error) return err(error);
-    const k = cleDenree(inp.dataset.pd);
-    AUD.cprix.get(cid).set(k, { prix: p, par: PROFIL?.nom, le: new Date().toISOString() }); recalcVille(k, ville);
-    const ligne = inp.closest(".cl"); ligne.classList.remove("vieux");
-    ligne.querySelector(".rl-moy").innerHTML = `${pastilleEcart(p, k)}moy. ${fmtPrix(stats(k).moy)}`;
-    ligne.querySelector(".rl-date").textContent = new Date().toLocaleDateString("fr-FR");
-    inp.classList.add("ok"); setTimeout(() => inp.classList.remove("ok"), 900);
-    renderNational();
+    if (error) return errAud(error);
+    const x = { prix: p, par: PROFIL?.nom, le: p == null ? m.get(k)?.le : new Date().toISOString() };
+    m.set(k, x); majPrixLocal(ville, k, p == null ? null : x);
+    renderReleve(); renderNational();
+    const n = $("audReleve").querySelector(`.cl[data-k="${CSS.escape(k)}"] .cl-prix`);
+    if (n) { n.classList.add("ok"); setTimeout(() => n.classList.remove("ok"), 900); }
   });
-  $("audReleve").querySelectorAll(".cl-nom").forEach(inp => inp.onchange = async () => {
-    const cid = Number(inp.dataset.cid), nv = inp.value.trim(), anc = inp.dataset.ancien;
-    if (!nv || cleDenree(nv) === cleDenree(anc)) { inp.value = anc; return; }
-    const existe = AUD.toutes.find(d => d.cle === cleDenree(nv));
-    if (!existe && !await confirmer(`« ${nv} » n'existe pas encore : le créer comme nouveau produit (pour toutes les zones) et l'utiliser ici à la place de « ${anc} » ?`)) { inp.value = anc; return; }
-    const { error } = await sb.rpc("changer_produit_commerce", { commerce: cid, ancien: anc, nouveau: existe ? existe.nom : nv, categorie: null });
-    if (error) { inp.value = anc; return err(error); }
-    await chargerAudit(); majFiltresCom(); renderReleve(); renderNational(); if (estAdmin()) renderGere();
-    flash($("audMsg"), `« ${anc} » remplacé par « ${existe ? existe.nom : nv} » dans ce commerce.`, true);
-  });
-  $("audReleve").querySelectorAll("[data-cx]").forEach(b => b.onclick = async () => {
-    const cid = Number(b.dataset.cx);
-    if (!await confirmer(`Supprimer « ${b.dataset.pd} » de ce commerce ?`)) return;
-    const { error } = await sb.rpc("fixer_prix_commerce", { commerce: cid, nom_: b.dataset.pd, prix_: null, categorie: null });
-    if (error) return err(error);
-    const k = cleDenree(b.dataset.pd); AUD.cprix.get(cid)?.delete(k); apres(k, `« ${b.dataset.pd} » supprimé du commerce.`);
-  });
-  $("audReleve").querySelectorAll(".ca-cat").forEach(sel => sel.onchange = async () => {
-    if (sel.value !== NOUVELLE) return;
-    const nom = (prompt("Nom de la nouvelle catégorie de produits :") || "").trim();
-    if (!nom) { sel.value = ""; return; }
-    const { data, error } = await sb.rpc("ajouter_categorie", { nom_: nom });
-    if (error) { sel.value = ""; return err(error); }
-    if (!AUD.cats.some(c => c.id === data)) AUD.cats.push({ id: data, nom, ordre: 900 });
-    sel.add(new Option(nom, data), sel.options[sel.options.length - 1]); sel.value = String(data);
-  });
-  $("audReleve").querySelectorAll(".ca-go").forEach(b => b.onclick = async () => {
-    const box = b.closest(".com"), cid = Number(box.dataset.cid), inp = box.querySelector(".ca-nom"), nom = inp.value.trim();
-    const pv = box.querySelector(".ca-prix").value, p = Number(String(pv).replace(",", ".")), cat = box.querySelector(".ca-cat").value;
-    if (!nom) return flash($("audMsg"), "Choisis ou tape le produit.", false);
-    if (pv === "" || !(p >= 0)) return flash($("audMsg"), "Indique le prix.", false);
-    const existe = AUD.toutes.find(d => d.cle === cleDenree(nom));
-    if (!existe && !inp.dataset.nouveau) { inp.focus(); return flash($("audMsg"), `« ${nom} » n'existe pas : choisis « ＋ Ajouter comme nouveau produit » dans la liste.`, false); }
-    if (!existe && (!cat || cat === NOUVELLE)) return flash($("audMsg"), "Choisis la catégorie du nouveau produit.", false);
-    b.disabled = true;
-    const { error } = await sb.rpc("fixer_prix_commerce", { commerce: cid, nom_: existe ? existe.nom : nom, prix_: p, categorie: existe ? null : Number(cat) });
-    b.disabled = false;
-    if (error) return err(error);
-    if (!existe || !existe.actif) { await chargerAudit(); majFiltresCom(); renderReleve(); renderNational(); if (estAdmin()) renderGere(); return flash($("audMsg"), `« ${nom} » créé et ajouté.`, true); }
-    if (!AUD.cprix.has(cid)) AUD.cprix.set(cid, new Map());
-    AUD.cprix.get(cid).set(existe.cle, { prix: p, par: PROFIL?.nom, le: new Date().toISOString() });
-    apres(existe.cle, `« ${existe.nom} » ajouté.`);
-  });
-  $("audReleve").querySelectorAll("[data-com-edit]").forEach(b => b.onclick = async () => {
-    const c = AUD.commerces.find(x => String(x.id) === b.dataset.comEdit);
-    const nom = prompt("Nom du commerce :", c.nom); if (nom === null || !nom.trim()) return;
-    const locn = prompt("Localisation dans la région (ex. Fort-Ivar — vide si aucune) :", c.localisation || ""); if (locn === null) return;
-    const type = prompt("Concept (ex. Alcool, Forge — facultatif) :", c.type || ""); if (type === null) return;
-    const { error } = await sb.rpc("enregistrer_commerce", { id_: c.id, ville_: c.ville, nom_: nom.trim(), type_: type.trim(), localisation_: locn.trim() });
-    if (error) return err(error);
-    Object.assign(c, { nom: nom.trim(), type: type.trim(), localisation: locn.trim() }); majFiltresCom(); renderReleve(); flash($("audMsg"), "Commerce modifié.", true);
-  });
-  $("audReleve").querySelectorAll("[data-com-sup]").forEach(b => b.onclick = async () => {
-    const c = AUD.commerces.find(x => String(x.id) === b.dataset.comSup), nb = AUD.cprix.get(c.id)?.size || 0;
-    if (!await confirmer(`Supprimer le commerce « ${c.nom} »${nb ? ` et ses ${nb} prix` : ""} ? C'est définitif.`)) return;
-    const { error } = await sb.rpc("supprimer_commerce", { id_: c.id });
-    if (error) return err(error);
-    const ks = [...(AUD.cprix.get(c.id)?.keys() || [])];
-    AUD.commerces = AUD.commerces.filter(x => x.id !== c.id); AUD.cprix.delete(c.id);
-    ks.forEach(k => recalcVille(k, c.ville)); majFiltresCom(); renderReleve(); renderNational(); flash($("audMsg"), "Commerce supprimé.", true);
+  $("audReleve").querySelectorAll("[data-ret-aud]").forEach(b => b.onclick = async () => {
+    const k = b.closest(".cl").dataset.k, d = AUD.toutes.find(t => t.cle === k);
+    if (!await confirmer(`Enlever « ${d?.nom || k} » de ${ville} ?`)) return;
+    const { error } = await sb.rpc("audit_retirer", { ville_: ville, denree_: k });
+    if (error) return errAud(error);
+    m.delete(k); majPrixLocal(ville, k, null);
+    renderReleve(); renderNational(); flash($("audMsg"), `« ${d?.nom || k} » enlevé de ${ville}.`, true);
   });
 }
-$("ncRegion").onchange = () => remplirLocs($("ncLoc"), $("ncRegion").value, "", false);
-$("ncLoc").onchange = () => {
-  if ($("ncLoc").value !== NOUVELLE) return;
-  const l = (prompt(`Nouvelle localisation dans la région ${$("ncRegion").value} (ex. Fort-Ivar) :`) || "").trim();
-  if (!l) { $("ncLoc").value = ""; return; }
-  if (![...$("ncLoc").options].some(o => o.value === l)) $("ncLoc").add(new Option(l, l), $("ncLoc").options[$("ncLoc").options.length - 1]);
-  $("ncLoc").value = l;
+$("audNvCat").onchange = async () => {
+  const sel = $("audNvCat");
+  if (sel.value !== NOUVELLE) return;
+  const nom = (prompt("Nom de la nouvelle catégorie :") || "").trim();
+  if (!nom) { sel.value = ""; return; }
+  const { data, error } = await sb.rpc("ajouter_categorie", { nom_: nom });
+  if (error) { sel.value = ""; return errAud(error); }
+  if (!AUD.cats.some(c => c.id === data)) AUD.cats.push({ id: data, nom, ordre: 900 });
+  majFiltresAud(); sel.value = String(data);
 };
-$("audComAdd").onclick = async () => {
-  const ville = $("ncRegion").value, loc = $("ncLoc").value === NOUVELLE ? "" : $("ncLoc").value, nom = $("ncNom").value.trim(), type = $("ncConcept").value.trim();
-  if (!ville) return flash($("ncMsg"), "Choisis la région.", false);
-  if (!nom) return flash($("ncMsg"), "Indique le nom du commerce.", false);
-  const { data, error } = await sb.rpc("enregistrer_commerce", { id_: null, ville_: ville, nom_: nom, type_: type, localisation_: loc });
-  if (error) return flash($("ncMsg"), "Non créé : " + error.message + (/enregistrer_commerce/.test(error.message) ? " (as-tu lancé 45_commerces_localisation.sql ?)" : ""), false);
-  AUD.commerces.push({ id: data, ville, localisation: loc, nom, type, a_moi: true }); AUD.cprix.set(data, new Map());
-  $("ncNom").value = ""; $("ncConcept").value = "";
-  $("audVille").value = ville; majFiltresCom(); $("audLoc").value = loc; majFiltresCom(); $("audCom").value = String(data);
-  renderReleve(); flash($("ncMsg"), `Commerce « ${nom} » ajouté : ajoute ses produits dans « Mes commerces ».`, true);
-  document.querySelector(`.com[data-cid="${data}"] .ca-nom`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+$("audAjoutGo").onclick = async () => {
+  const ville = $("audVille").value, box = $("audAjout"), inp = box.querySelector(".ca-nom"), nom = inp.value.trim();
+  const pv = box.querySelector(".ca-prix").value.trim(), p = pv === "" ? null : Number(pv.replace(",", ".")), cat = $("audNvCat").value;
+  if (!ville) return flash($("audMsg"), "Choisis d'abord la châtellerie.", false);
+  if (!nom) return flash($("audMsg"), "Choisis ou tape l'article.", false);
+  if (p != null && !(p >= 0)) return flash($("audMsg"), "Prix invalide.", false);
+  const existe = AUD.toutes.find(d => d.cle === cleDenree(nom));
+  if (existe && AUD.lignes.get(ville)?.has(existe.cle) && existe.actif) return flash($("audMsg"), `« ${existe.nom} » est déjà dans la liste de ${ville}.`, false);
+  if (!existe && !inp.dataset.nouveau) { inp.focus(); return flash($("audMsg"), `« ${nom} » n'existe pas : choisis « ＋ Ajouter comme nouvel article » dans la liste.`, false); }
+  if (!existe && (!cat || cat === NOUVELLE)) return flash($("audMsg"), "Choisis la catégorie du nouvel article.", false);
+  $("audAjoutGo").disabled = true;
+  const { error } = await sb.rpc("audit_fixer", { ville_: ville, nom_: existe ? existe.nom : nom, prix_: p, categorie: existe ? null : Number(cat) });
+  $("audAjoutGo").disabled = false;
+  if (error) return errAud(error);
+  inp.value = ""; delete inp.dataset.nouveau; box.querySelector(".ca-prix").value = ""; $("audNvCat").value = ""; $("audNvCat").hidden = true;
+  if (!existe || !existe.actif) { await chargerAudit(); majFiltresAud(); $("audVille").value = ville; }
+  else {
+    if (!AUD.lignes.has(ville)) AUD.lignes.set(ville, new Map());
+    const x = { prix: p, par: PROFIL?.nom, le: p == null ? null : new Date().toISOString() };
+    AUD.lignes.get(ville).set(existe.cle, x); majPrixLocal(ville, existe.cle, p == null ? null : x);
+  }
+  renderReleve(); renderNational(); if (estAdmin()) renderGere();
+  flash($("audMsg"), `« ${existe ? existe.nom : nom} » ajouté à ${ville}.`, true);
 };
 
 // 2. Vue nationale : avancement par ville + une ligne par denrée (détail des villes au clic)
@@ -2291,12 +2227,12 @@ function renderNational() {
   $("audVilles").innerHTML = AUD.villes.map(v => { const n = AUD.denrees.filter(d => prixDe(d.cle, v.ville)).length;
     return `<div class="av"><span>${esc(v.ville)}</span><span class="av-b"><span style="width:${N ? n / N * 100 : 0}%"></span></span><span class="hint">${n}/${N}</span></div>`; }).join("");
   const ouverts = new Set([...$("audNat").querySelectorAll("tr.nat-det")].map(t => t.dataset.k));
-  $("audNat").innerHTML = `<div class="k-table"><table class="k-jr nat"><thead><tr><th>Denrée</th><th class="r">Moyenne</th><th>Moins chère</th><th>Plus chère</th><th class="r">Villes</th></tr></thead><tbody>${
+  $("audNat").innerHTML = `<div class="k-table"><table class="k-jr nat"><thead><tr><th>Article</th><th class="r">Moyenne</th><th>Moins chère</th><th>Plus chère</th><th class="r">Villes</th></tr></thead><tbody>${
     AUD.denrees.map(d => { const s = stats(d.cle);
       return `<tr class="nat-l" data-k="${esc(d.cle)}"><td>${esc(d.nom)}</td><td class="r"><b>${fmtPrix(s.moy)}</b></td>
         <td>${s.n ? `${esc(s.min.ville)} <span class="hint">${fmtPrix(s.min.prix)}</span>` : '<span class="hint">—</span>'}</td>
         <td>${s.n > 1 ? `${esc(s.max.ville)} <span class="hint">${fmtPrix(s.max.prix)}</span>` : '<span class="hint">—</span>'}</td>
-        <td class="r">${s.n}/10</td></tr>${ouverts.has(d.cle) ? detailNat(d) : ""}`; }).join("")}</tbody></table></div>`;
+        <td class="r">${s.n}/${AUD.villes.length}</td></tr>${ouverts.has(d.cle) ? detailNat(d) : ""}`; }).join("")}</tbody></table></div>`;
   $("audNat").querySelectorAll("tr.nat-l").forEach(tr => tr.onclick = () => {
     const suiv = tr.nextElementSibling;
     if (suiv?.classList.contains("nat-det")) suiv.remove();
@@ -2307,13 +2243,12 @@ function detailNat(d) {
   return `<tr class="nat-det" data-k="${esc(d.cle)}"><td colspan="5"><div class="nat-villes">${AUD.villes.map(v => { const x = prixDe(d.cle, v.ville);
     return `<span class="${x ? (vieux(x) ? "vieux" : "") : "manque"}"><b>${esc(v.ville)}</b> ${x ? fmtPrix(x.prix) : "—"}${x ? ` <span class="hint">${esc(x.par || "")}, ${new Date(x.le).toLocaleDateString("fr-FR")}</span>` : ""}</span>`; }).join("")}</div></td></tr>`;
 }
-$("audVille").onchange = () => { $("audLoc").value = ""; majFiltresCom(); renderReleve(); };
-$("audLoc").onchange = () => { majFiltresCom(); renderReleve(); };
-["audCom", "audType", "audCat", "audAFaire"].forEach(id => $(id).onchange = renderReleve);
+$("audVille").onchange = renderReleve;
+["audCat", "audAFaire"].forEach(id => $(id).onchange = renderReleve);
 $("audCherche").oninput = renderReleve;
 
 // Gestion des denrées et catégories (admin)
-async function rechargerAudit(msg) { if (await chargerAudit()) { majFiltresCom(); renderReleve(); renderNational(); renderGere(); if (msg) flash($("gereMsg"), msg, true); } }
+async function rechargerAudit(msg) { if (await chargerAudit()) { majFiltresAud(); renderReleve(); renderNational(); renderGere(); if (msg) flash($("gereMsg"), msg, true); } }
 const erreurGere = e => flash($("gereMsg"), "Non enregistré : " + e.message, false);
 function renderGere() {
   if (!AUD?.gere) return;
@@ -2322,7 +2257,8 @@ function renderGere() {
   $("gereCats").innerHTML = `<div class="k-table"><table class="k-jr gere"><thead><tr><th>Nom</th><th class="r">Ordre</th><th class="r">Denrées</th><th></th></tr></thead><tbody>${
     AUD.cats.map(c => `<tr><td><input value="${esc(c.nom)}" data-cat-nom="${c.id}"></td><td class="r"><input type="number" step="10" value="${c.ordre}" data-cat-ordre="${c.id}" style="width:80px"></td><td class="r">${nb(c.id)}</td>
       <td class="r">${c.nom === "Autres" ? "" : `<button type="button" class="x" title="Supprimer la catégorie" data-cat-sup="${c.id}">×</button>`}</td></tr>`).join("")}</tbody></table></div>`;
-  $("gereDenCat").innerHTML = optsCat(AUD.cats.find(c => c.nom === "Autres")?.id);
+  const gdc = $("gereDenCat").value;
+  $("gereDenCat").innerHTML = '<option value="">— Catégorie —</option>' + optsCat(gdc);
   const q = sansAccent($("gereCherche").value.trim());
   const liste = AUD.toutes.filter(d => !q || sansAccent(d.nom).includes(q));
   $("gereDen").innerHTML = `<div class="k-table"><table class="k-jr gere"><thead><tr><th>Denrée</th><th>Catégorie</th><th></th></tr></thead><tbody>${
@@ -2403,6 +2339,7 @@ $("genGo").onclick = $("genRegen").onclick = async () => {
   if (!AUD) await chargerAudit();
   const m = Number($("genMarge").value);
   if (!(m >= 0)) return flash($("genMsg"), "Marge invalide.", false);
+  if (!$("genVille").value) return flash($("genMsg"), "Choisis la châtellerie.", false);
   if (m !== AUD.marge) { const { error } = await sb.rpc("fixer_marge", { marge: m }); if (!error) AUD.marge = m; }
   const r = construireContrats($("genVille").value);
   if (r.erreur) { $("genApercu").hidden = true; return flash($("genMsg"), r.erreur, false); }

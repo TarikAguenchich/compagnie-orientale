@@ -395,3 +395,10 @@ table.gere input,table.gere select{padding:3px 6px}
 @media (max-width:680px){.order-body{grid-template-columns:1fr}}
 .suivi-total{font-family:Cinzel,serif;font-weight:700;color:var(--accent);margin-left:auto}
 .suivi-total .hint{font-family:inherit;font-weight:400}
+/* Audit par châtellerie */
+.cl{grid-template-columns:minmax(150px,1.6fr) 90px auto minmax(90px,.9fr) minmax(110px,1fr) auto}
+.cl-lib{font-weight:500}
+.cl.afaire .cl-prix{border-style:dashed}
+.aud-afaire{color:var(--muted);font-style:italic}
+#audAjout{grid-template-columns:1.6fr 1fr 130px auto}
+@media (max-width:620px){#audAjout{grid-template-columns:1fr 1fr}}
