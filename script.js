@@ -2045,8 +2045,10 @@ async function chargerAudit() {
   const prix = new Map();
   (p.data || []).forEach(x => { if (!prix.has(x.denree)) prix.set(x.denree, new Map()); prix.get(x.denree).set(x.ville, { prix: Number(x.prix), par: x.maj_par, le: x.maj_le }); });
   const lignes = new Map();                                  // ville -> Map(cle -> { prix | null, par, le })
-  (r.data || []).forEach(x => { if (!lignes.has(x.ville)) lignes.set(x.ville, new Map()); lignes.get(x.ville).set(x.denree, { prix: x.prix == null ? null : Number(x.prix), par: x.maj_par, le: x.maj_le }); });
-  const toutes = (d.data || []).map(x => ({ cle: x.denree, nom: x.nom, cat: x.categorie || "Autres", catId: x.categorie_id, catOrdre: x.cat_ordre ?? 999, actif: x.actif !== false }));
+  const noms = new Map();
+  (r.data || []).forEach(x => { if (!lignes.has(x.ville)) lignes.set(x.ville, new Map()); if (x.nom) noms.set(x.denree, x.nom);
+    lignes.get(x.ville).set(x.denree, { prix: Number(x.prix) > 0 ? Number(x.prix) : null, par: x.maj_par, le: x.maj_le }); });
+  const toutes = (d.data || []).map(x => ({ cle: x.denree, nom: noms.get(x.denree) || x.nom, cat: x.categorie || "Autres", catId: x.categorie_id, catOrdre: x.cat_ordre ?? 999, actif: x.actif !== false }));
   AUD = { villes: v.data || [], toutes, denrees: toutes.filter(x => x.actif), prix, lignes, marge: AUD?.marge ?? 20,
           cats: c.error ? [] : c.data,                       // [{id, nom, ordre}]
           gere: !c.error };
@@ -2106,12 +2108,13 @@ function comboProduit(box) {
   let res = [], idx = -1;
   const montrer = () => {
     const q = sansAccent(inp.value.trim()), mots = q.split(/\s+/).filter(Boolean), deja = AUD.lignes.get($("audVille").value) || new Map();
-    res = AUD.denrees.filter(d => !deja.has(d.cle) && mots.every(m => sansAccent(d.nom + " " + d.cat).includes(m))).slice(0, 40);
-    const exact = AUD.denrees.some(d => sansAccent(d.nom) === q);
+    res = AUD.toutes.filter(d => !d.actif && !deja.has(d.cle) && mots.every(m => sansAccent(d.nom + " " + d.cat).includes(m))).slice(0, 40);
+    const exact = AUD.toutes.some(d => d.actif && sansAccent(d.nom) === q);
     idx = res.length ? 0 : -1;
     list.innerHTML = res.map((d, i) => `<div class="combo-opt${i === idx ? " on" : ""}" data-i="${i}"><span>${esc(d.nom)}</span><span class="hint">${esc(d.cat)}</span></div>`).join("")
       + (q && !exact ? `<div class="combo-opt combo-nouveau" data-i="new">＋ Ajouter « ${esc(inp.value.trim())} » comme nouvel article</div>` : "")
-      + (!res.length && !q ? '<div class="combo-vide">Tape le nom de l\'article…</div>' : "");
+      + (q && exact ? '<div class="combo-vide">Déjà dans la liste.</div>' : "")
+      + (!res.length && !q ? '<div class="combo-vide">Tape le nom du nouvel article…</div>' : "");
     list.hidden = false;
   };
   const choisir = i => {
@@ -2155,7 +2158,7 @@ function renderReleve() {
     const afaire = x.prix == null, s = estAdmin() ? stats(d.cle) : null;
     html += `<div class="cl${afaire ? " afaire" : vieux(x) ? " vieux" : ""}" data-k="${esc(d.cle)}">
       <span class="cl-lib">${esc(d.nom)}</span>
-      <input class="cl-prix" type="number" min="0" step="0.5" value="${afaire ? "" : x.prix}" placeholder="à relever" title="Prix d'une unité"><span class="hint">septims</span>
+      <input class="cl-prix" type="number" min="0" step="0.5" value="${afaire ? "" : x.prix}" placeholder="0" title="Prix d'une unité (0 = pas encore relevé)"><span class="hint">septims</span>
       <span class="rl-moy">${s ? `${afaire ? "" : pastilleEcart(x.prix, d.cle)}moy. ${fmtPrix(s.moy)}` : ""}</span>
       <span class="hint rl-date">${afaire ? '<span class="aud-afaire">à relever</span>' : `${vieux(x) ? '<span class="aud-vieux">à revérifier</span> · ' : ""}${x.le ? new Date(x.le).toLocaleDateString("fr-FR") : ""}${x.par ? " · " + esc(x.par) : ""}`}</span>
       <button type="button" class="btn small" data-ret-aud>Enlever</button></div>`;
@@ -2164,25 +2167,26 @@ function renderReleve() {
 
   $("audReleve").querySelectorAll(".cl-prix").forEach(inp => inp.onchange = async () => {
     const ligne = inp.closest(".cl"), k = ligne.dataset.k, d = AUD.toutes.find(t => t.cle === k), brut = inp.value.trim();
-    const p = brut === "" ? null : Number(brut.replace(",", "."));
-    if (p != null && !(p >= 0)) return flash($("audMsg"), "Prix invalide.", false);
+    let p = brut === "" ? 0 : Number(brut.replace(",", "."));
+    if (!(p >= 0)) return flash($("audMsg"), "Prix invalide.", false);
     inp.classList.add("envoi");
     const { error } = await sb.rpc("audit_fixer", { ville_: ville, nom_: d?.nom || k, prix_: p, categorie: null });
     inp.classList.remove("envoi");
     if (error) return errAud(error);
-    const x = { prix: p, par: PROFIL?.nom, le: p == null ? m.get(k)?.le : new Date().toISOString() };
-    m.set(k, x); majPrixLocal(ville, k, p == null ? null : x);
+    const x = { prix: p > 0 ? p : null, par: PROFIL?.nom, le: new Date().toISOString() };
+    m.set(k, x); majPrixLocal(ville, k, p > 0 ? x : null);
     renderReleve(); renderNational();
     const n = $("audReleve").querySelector(`.cl[data-k="${CSS.escape(k)}"] .cl-prix`);
     if (n) { n.classList.add("ok"); setTimeout(() => n.classList.remove("ok"), 900); }
   });
   $("audReleve").querySelectorAll("[data-ret-aud]").forEach(b => b.onclick = async () => {
     const k = b.closest(".cl").dataset.k, d = AUD.toutes.find(t => t.cle === k);
-    if (!await confirmer(`Enlever « ${d?.nom || k} » de ${ville} ?`)) return;
+    if (!await confirmer(`Enlever « ${d?.nom || k} » de la liste ? Il disparaît de TOUTES les châtelleries.`)) return;
     const { error } = await sb.rpc("audit_retirer", { ville_: ville, denree_: k });
     if (error) return errAud(error);
-    m.delete(k); majPrixLocal(ville, k, null);
-    renderReleve(); renderNational(); flash($("audMsg"), `« ${d?.nom || k} » enlevé de ${ville}.`, true);
+    AUD.lignes.forEach(mv => mv.delete(k)); AUD.prix.delete(k);
+    AUD.denrees = AUD.denrees.filter(t => t.cle !== k); if (d) d.actif = false;
+    renderReleve(); renderNational(); if (estAdmin()) renderGere(); flash($("audMsg"), `« ${d?.nom || k} » enlevé de la liste de toutes les châtelleries.`, true);
   });
 }
 $("audNvCat").onchange = async () => {
@@ -2202,22 +2206,17 @@ $("audAjoutGo").onclick = async () => {
   if (!ville) return flash($("audMsg"), "Choisis d'abord la châtellerie.", false);
   if (!nom) return flash($("audMsg"), "Choisis ou tape l'article.", false);
   if (p != null && !(p >= 0)) return flash($("audMsg"), "Prix invalide.", false);
-  const existe = AUD.toutes.find(d => d.cle === cleDenree(nom));
-  if (existe && AUD.lignes.get(ville)?.has(existe.cle) && existe.actif) return flash($("audMsg"), `« ${existe.nom} » est déjà dans la liste de ${ville}.`, false);
+  const existe = AUD.toutes.find(d => cleDenree(d.nom) === cleDenree(nom) || d.cle === nom);
+  if (existe && existe.actif) return flash($("audMsg"), `« ${existe.nom} » est déjà dans la liste.`, false);
   if (!existe && (!cat || cat === NOUVELLE)) return flash($("audMsg"), "Choisis la catégorie du nouvel article (ou crée-la avec « ＋ Nouvelle catégorie… »).", false);
   $("audAjoutGo").disabled = true;
   const { error } = await sb.rpc("audit_fixer", { ville_: ville, nom_: existe ? existe.nom : nom, prix_: p, categorie: existe ? null : Number(cat) });
   $("audAjoutGo").disabled = false;
   if (error) return errAud(error);
   inp.value = ""; delete inp.dataset.nouveau; box.querySelector(".ca-prix").value = ""; $("audNvCat").value = ""; $("audNvCat").disabled = false;
-  if (!existe || !existe.actif) { await chargerAudit(); majFiltresAud(); $("audVille").value = ville; }
-  else {
-    if (!AUD.lignes.has(ville)) AUD.lignes.set(ville, new Map());
-    const x = { prix: p, par: PROFIL?.nom, le: p == null ? null : new Date().toISOString() };
-    AUD.lignes.get(ville).set(existe.cle, x); majPrixLocal(ville, existe.cle, p == null ? null : x);
-  }
+  await chargerAudit(); majFiltresAud(); $("audVille").value = ville;
   renderReleve(); renderNational(); if (estAdmin()) renderGere();
-  flash($("audMsg"), `« ${existe ? existe.nom : nom} » ajouté à ${ville}.`, true);
+  flash($("audMsg"), `« ${existe ? existe.nom : nom} » ajouté à la liste de toutes les châtelleries${p ? ` (prix ${fmtPrix(p)} pour ${ville})` : ""}.`, true);
 };
 
 // 2. Vue nationale : avancement par ville + une ligne par denrée (détail des villes au clic)

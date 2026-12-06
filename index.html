@@ -7,7 +7,7 @@
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><path d='M32 3 L58 12 V30 C58 46 46 56 32 61 C18 56 6 46 6 30 V12 Z' fill='%237a1f1a' stroke='%23d4a843' stroke-width='3'/><text x='32' y='42' text-anchor='middle' font-family='Georgia,serif' font-size='30' font-weight='bold' fill='%23f3d98b'>C</text></svg>">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700&family=EB+Garamond:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20261206b">
+<link rel="stylesheet" href="style.css?v=20261206c">
 <script>try { const t = localStorage.getItem("theme"); if (t === "dark" || t === "light") document.documentElement.dataset.theme = t; } catch {}</script>
 </head>
 <body>
@@ -167,7 +167,7 @@
   <div id="viewAud" hidden>
     <div class="card">
       <h2>Relevé des prix <span class="hint" id="audProg"></span></h2>
-      <p class="hint" style="margin-top:0">Choisis la châtellerie, puis indique le prix d'<b>une unité</b> de chaque article : il est enregistré dès que tu quittes la case. Laisse vide si tu ne l'as pas encore relevé. Tu peux enlever un article ou en ajouter un (cherche-le avant d'en créer un nouveau). Un prix de plus d'un mois passe en <span class="aud-vieux">à revérifier</span>.</p>
+      <p class="hint" style="margin-top:0">La <b>liste des articles est commune</b> à toutes les châtelleries ; le <b>prix est propre à chaque châtellerie</b>. Choisis la châtellerie et indique le prix d'<b>une unité</b> (enregistré dès que tu quittes la case ; 0 = pas encore relevé). Ajouter ou enlever un article le fait pour toutes les châtelleries. Un prix de plus d'un mois passe en <span class="aud-vieux">à revérifier</span>.</p>
       <div class="row" style="margin:0 0 10px;gap:12px">
         <div style="min-width:220px"><label for="audVille">Châtellerie</label><select id="audVille"></select></div>
         <div style="min-width:200px"><label for="audCat">Catégorie</label><select id="audCat"></select></div>
@@ -177,9 +177,9 @@
       <div class="msg" id="audMsg"></div>
       <div id="audReleve"></div>
       <div class="com-add" id="audAjout" hidden>
-        <div class="combo"><input class="ca-nom" placeholder="Article à ajouter… (cherche ou tape un nouveau nom)" autocomplete="off"><div class="combo-list ca-list" hidden></div></div>
+        <div class="combo"><input class="ca-nom" placeholder="Nouvel article… (ex. Chausson au poulet)" autocomplete="off"><div class="combo-list ca-list" hidden></div></div>
         <select class="ca-cat" id="audNvCat" title="Catégorie de l'article (pour un nouvel article)"></select>
-        <input type="number" min="0" step="0.5" placeholder="Prix (facultatif)" class="ca-prix">
+        <input type="number" min="0" step="0.5" placeholder="Prix ici (facultatif)" class="ca-prix">
         <button type="button" class="btn small primary" id="audAjoutGo">Ajouter l'article</button>
       </div>
     </div>
@@ -416,6 +416,6 @@
   <div class="row" style="justify-content:flex-end"><button type="button" class="btn" id="modalNo">Annuler</button><button type="button" class="btn primary" id="modalYes">Confirmer</button></div></div></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="script.js?v=20261206b"></script>
+<script src="script.js?v=20261206c"></script>
 </body>
 </html>
