@@ -2039,7 +2039,7 @@ const VIEUX_MS = 30 * 24 * 3600 * 1000;                           // un prix de 
 const vieux = x => x && Date.now() - Date.parse(x.le) > VIEUX_MS;
 
 async function chargerAudit() {
-  const [v, d, p, c, r] = await Promise.all([sb.rpc("audit_villes"), sb.rpc("audit_denrees"), sb.rpc("audit_prix"), sb.rpc("audit_categories"), sb.rpc("audit_releve")]);
+  const [v, d, p, c, r, mo] = await Promise.all([sb.rpc("audit_villes"), sb.rpc("audit_denrees"), sb.rpc("audit_prix"), sb.rpc("audit_categories"), sb.rpc("audit_releve"), sb.rpc("audit_moyennes")]);
   const err = [v, d, p, r].find(x => x.error);
   if (err) { flash($("audMsg"), "Audit indisponible : " + err.error.message + (/audit_/.test(err.error.message) ? " (as-tu lancé 49_audit_chatelleries.sql ?)" : ""), false); return false; }
   const prix = new Map();
@@ -2049,7 +2049,8 @@ async function chargerAudit() {
   (r.data || []).forEach(x => { if (!lignes.has(x.ville)) lignes.set(x.ville, new Map()); if (x.nom) noms.set(x.denree, x.nom);
     lignes.get(x.ville).set(x.denree, { prix: Number(x.prix) > 0 ? Number(x.prix) : null, par: x.maj_par, le: x.maj_le }); });
   const toutes = (d.data || []).map(x => ({ cle: x.denree, nom: noms.get(x.denree) || x.nom, cat: x.categorie || "Autres", catId: x.categorie_id, catOrdre: x.cat_ordre ?? 999, actif: x.actif !== false }));
-  AUD = { villes: v.data || [], toutes, denrees: toutes.filter(x => x.actif), prix, lignes, marge: AUD?.marge ?? 20,
+  const moyennes = new Map((mo.error ? [] : mo.data || []).map(x => [x.denree, { moy: Number(x.moyenne), n: x.nb }]));   // 51 : moyenne de Bordeciel
+  AUD = { villes: v.data || [], toutes, denrees: toutes.filter(x => x.actif), prix, lignes, moyennes, moyOk: !mo.error, marge: AUD?.marge ?? 20,
           cats: c.error ? [] : c.data,                       // [{id, nom, ordre}]
           gere: !c.error };
   return true;
@@ -2081,13 +2082,15 @@ async function ouvrirAudit() {
 }
 
 // 1. Relevé par châtellerie : ses articles et leurs prix (vide = à relever)
+// moyenne de Bordeciel (toutes châtelleries) : depuis la base si 51 est lancé, sinon sur les prix visibles
+const moyBordeciel = k => AUD?.moyOk ? (AUD.moyennes.get(k) || { moy: null, n: 0 }) : stats(k);
 const ligneAud = (v, k) => AUD?.lignes.get(v)?.get(k) || null;
 function majPrixLocal(ville, k, x) {                       // garde la vue globale à jour sans recharger
   if (!AUD.prix.has(k)) AUD.prix.set(k, new Map());
   if (x && x.prix != null) AUD.prix.get(k).set(ville, x); else AUD.prix.get(k).delete(ville);
 }
 function pastilleEcart(prix, k) {
-  const s = stats(k), e = s.n > 1 && s.moy ? (prix - s.moy) / s.moy : null;
+  const s = moyBordeciel(k), e = s.n > 1 && s.moy ? (prix - s.moy) / s.moy : null;
   return e == null ? "" : e <= -0.15 ? '<span class="past bas" title="Nettement moins cher que la moyenne">▼</span> ' : e >= 0.15 ? '<span class="past haut" title="Nettement plus cher que la moyenne">▲</span> ' : "";
 }
 const NOUVELLE = "__nouvelle__";
@@ -2155,11 +2158,11 @@ function renderReleve() {
   let cur = null, html = "";
   arts.forEach(({ d, x }) => {
     if (d.cat !== cur) { html += `<div class="com-cat">${esc(d.cat)}</div>`; cur = d.cat; }
-    const afaire = x.prix == null, s = estAdmin() ? stats(d.cle) : null;
+    const afaire = x.prix == null, s = moyBordeciel(d.cle);
     html += `<div class="cl${afaire ? " afaire" : vieux(x) ? " vieux" : ""}" data-k="${esc(d.cle)}">
-      <span class="cl-lib">${esc(d.nom)}</span>
+      <span class="cl-lib">${esc(d.nom)} <button type="button" class="cl-ren" title="Renommer cet article (pour toutes les châtelleries)" data-ren-aud>✎</button></span>
       <input class="cl-prix" type="number" min="0" step="0.5" value="${afaire ? "" : x.prix}" placeholder="0" title="Prix d'une unité (0 = pas encore relevé)"><span class="hint">septims</span>
-      <span class="rl-moy">${s ? `${afaire ? "" : pastilleEcart(x.prix, d.cle)}moy. ${fmtPrix(s.moy)}` : ""}</span>
+      <span class="rl-moy hint" title="Moyenne de Bordeciel (${s.n} châtellerie${s.n > 1 ? "s" : ""} avec un prix)">${afaire || !s.moy ? "" : pastilleEcart(x.prix, d.cle)}moy. ${fmtPrix(s.moy)}</span>
       <span class="hint rl-date">${afaire ? '<span class="aud-afaire">à relever</span>' : `${vieux(x) ? '<span class="aud-vieux">à revérifier</span> · ' : ""}${x.le ? new Date(x.le).toLocaleDateString("fr-FR") : ""}${x.par ? " · " + esc(x.par) : ""}`}</span>
       <button type="button" class="btn small" data-ret-aud>Enlever</button></div>`;
   });
@@ -2174,10 +2177,27 @@ function renderReleve() {
     inp.classList.remove("envoi");
     if (error) return errAud(error);
     const x = { prix: p > 0 ? p : null, par: PROFIL?.nom, le: new Date().toISOString() };
+    const avant = m.get(k)?.prix ?? null;
     m.set(k, x); majPrixLocal(ville, k, p > 0 ? x : null);
+    if (AUD.moyOk) {                                     // recalcule la moyenne sans recharger
+      const e = AUD.moyennes.get(k) || { moy: null, n: 0 }; let tot = (e.moy || 0) * e.n, n = e.n;
+      if (avant != null) { tot -= avant; n--; }
+      if (p > 0) { tot += p; n++; }
+      AUD.moyennes.set(k, { moy: n ? tot / n : null, n });
+    }
     renderReleve(); renderNational();
     const n = $("audReleve").querySelector(`.cl[data-k="${CSS.escape(k)}"] .cl-prix`);
     if (n) { n.classList.add("ok"); setTimeout(() => n.classList.remove("ok"), 900); }
+  });
+  $("audReleve").querySelectorAll("[data-ren-aud]").forEach(b => b.onclick = async () => {
+    const k = b.closest(".cl").dataset.k, d = AUD.toutes.find(t => t.cle === k);
+    const nv = (prompt("Nouveau nom (pour toutes les châtelleries) :", d?.nom || "") || "").trim();
+    if (!nv || nv === d?.nom) return;
+    const { error } = await sb.rpc("audit_renommer", { ville_: ville, denree_: k, nom_: nv });
+    if (error) return errAud(error);
+    const ancien = d?.nom; if (d) d.nom = nv;
+    renderReleve(); renderNational(); if (estAdmin()) renderGere();
+    flash($("audMsg"), `« ${ancien} » renommé en « ${nv} » pour toutes les châtelleries.`, true);
   });
   $("audReleve").querySelectorAll("[data-ret-aud]").forEach(b => b.onclick = async () => {
     const k = b.closest(".cl").dataset.k, d = AUD.toutes.find(t => t.cle === k);

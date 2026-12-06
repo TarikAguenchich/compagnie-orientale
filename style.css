@@ -402,3 +402,6 @@ table.gere input,table.gere select{padding:3px 6px}
 .aud-afaire{color:var(--muted);font-style:italic}
 #audAjout{grid-template-columns:1.6fr 1fr 130px auto}
 @media (max-width:620px){#audAjout{grid-template-columns:1fr 1fr}}
+.cl-ren{border:0;background:none;color:var(--muted);cursor:pointer;font-size:.85rem;padding:0 4px;opacity:.6}
+.cl-ren:hover{opacity:1;color:var(--accent)}
+.cl .rl-moy{font-size:.82rem;white-space:nowrap}
