@@ -1933,11 +1933,11 @@ const FRP_MAX = 20000, FRP_PAS = 500;
 const lingotsFrappe = s => ({ or: s / 50, arg: s / 100 });            // 500 septims = 10 or + 5 argent
 const isoJour = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 function semaineFrp() {                                                  // lundi de la semaine affichée
-  return estAdmin() && $("frpSem").value ? new Date($("frpSem").value + "T00:00") : lundiDe(new Date());
+  return estFrappeur() && $("frpSem").value ? new Date($("frpSem").value + "T00:00") : lundiDe(new Date());
 }
 async function chargerFrappes() {
-  $("frpSemWrap").style.display = estAdmin() ? "" : "none";
-  if (estAdmin() && !$("frpSem").options.length) {          // liste des semaines « du lundi au dimanche », 1 an en arrière
+  $("frpSemWrap").style.display = estFrappeur() ? "" : "none";
+  if (estFrappeur() && !$("frpSem").options.length) {          // liste des semaines « du lundi au dimanche », 1 an en arrière
     const l = lundiDe(new Date());
     for (let i = 0; i < 53; i++) {
       const lu = new Date(l); lu.setDate(lu.getDate() - 7 * i); const di = new Date(lu); di.setDate(di.getDate() + 6);
@@ -1958,13 +1958,13 @@ async function chargerFrappes() {
 }
 function renderFrappes() {
   const lundi = semaineFrp(), sem = isoJour(lundi), dim = new Date(lundi); dim.setDate(dim.getDate() + 6);
-  const courante = sem === isoJour(lundiDe(new Date())), modifiable = courante || estAdmin();
+  const courante = sem === isoJour(lundiDe(new Date())), modifiable = courante || estFrappeur();
   $("frpSemLib").textContent = `— semaine du ${lundi.toLocaleDateString("fr-FR")} au ${dim.toLocaleDateString("fr-FR")}`;
   const options = sel => Array.from({ length: FRP_MAX / FRP_PAS }, (_, i) => (i + 1) * FRP_PAS)
     .map(n => `<option value="${n}" ${n === sel ? "selected" : ""}>${n.toLocaleString("fr-FR")}</option>`).join("");
   $("frpListe").innerHTML = FRP.chats.length ? `<div class="frp-grille">${FRP.chats.map(c => {
     const d = FRP.liste.find(x => x.chatellerie === c.chatellerie && x.semaine === sem), s = d ? d.septims : FRP_MAX, l = lingotsFrappe(s);
-    const faite = !!d?.effectuee_le, saisie = modifiable && (!faite || estAdmin());
+    const faite = !!d?.effectuee_le, saisie = modifiable && (!faite || estFrappeur());
     return `<div class="frp-carte${faite ? " faite" : d ? " attente" : ""}" data-ch="${esc(c.chatellerie)}">
       <div class="frp-tete"><b>${esc(c.chatellerie)}</b><span class="hint">Zone ${c.zone_id}</span></div>
       ${d ? `<div class="${faite ? "frp-ok" : "frp-att"}">${faite ? "✔ Frappe effectuée" : "⏳ Lingots déposés, en attente de frappe"} : <b>${fmt(d.septims)}</b><br>
@@ -2011,13 +2011,13 @@ function renderFrappes() {
   const fc = $("frpFiltre").value, h = FRP.liste.filter(x => !fc || x.chatellerie === fc);
   const tot = h.reduce((a, x) => ({ s: a.s + x.septims, o: a.o + x.lingots_or, g: a.g + x.lingots_argent }), { s: 0, o: 0, g: 0 });
   $("frpNb").textContent = h.length;
-  $("frpHist").innerHTML = h.length ? `<div class="k-table"><table class="k-jr"><thead><tr><th>Semaine</th><th>Châtellerie</th><th class="r">Septims</th><th class="r">Or</th><th class="r">Argent</th><th>Déclarée par</th><th>État</th>${estAdmin() ? "<th></th>" : ""}</tr></thead><tbody>${
+  $("frpHist").innerHTML = h.length ? `<div class="k-table"><table class="k-jr"><thead><tr><th>Semaine</th><th>Châtellerie</th><th class="r">Septims</th><th class="r">Or</th><th class="r">Argent</th><th>Déclarée par</th><th>État</th>${estFrappeur() ? "<th></th>" : ""}</tr></thead><tbody>${
     h.map(x => `<tr><td>${new Date(x.semaine + "T00:00").toLocaleDateString("fr-FR")}</td><td>${esc(x.chatellerie)} <span class="hint">· zone ${x.zone_id}</span></td>
       <td class="r">${fmt(x.septims)}</td><td class="r">${x.lingots_or}</td><td class="r">${x.lingots_argent}</td>
       <td class="hint">${esc(x.declare_par || "?")} · ${new Date(x.declare_le).toLocaleDateString("fr-FR")}</td>
       <td>${x.effectuee_le ? '<span class="tag ok">frappée</span>' : '<span class="tag orange">en attente</span>'}</td>
-      ${estAdmin() ? `<td><button type="button" class="x" title="Supprimer cette frappe" data-frp="${x.id}">×</button></td>` : ""}</tr>`).join("")}
-    <tr class="frp-tot"><td colspan="2"><b>Total</b></td><td class="r">${fmt(tot.s)}</td><td class="r">${tot.o}</td><td class="r">${tot.g}</td><td></td><td></td>${estAdmin() ? "<td></td>" : ""}</tr></tbody></table></div>`
+      ${estFrappeur() ? `<td><button type="button" class="x" title="Supprimer cette frappe" data-frp="${x.id}">×</button></td>` : ""}</tr>`).join("")}
+    <tr class="frp-tot"><td colspan="2"><b>Total</b></td><td class="r">${fmt(tot.s)}</td><td class="r">${tot.o}</td><td class="r">${tot.g}</td><td></td><td></td>${estFrappeur() ? "<td></td>" : ""}</tr></tbody></table></div>`
     : '<p class="empty">Aucune frappe déclarée.</p>';
   $("frpHist").querySelectorAll("[data-frp]").forEach(b => b.onclick = async () => {
     if (!await confirmer("Supprimer cette frappe ?")) return;
